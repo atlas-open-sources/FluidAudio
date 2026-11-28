@@ -1,4 +1,94 @@
-# UPSTREAM-DELTA: rebase/v0.18.3-cat
+# UPSTREAM-DELTA: rebase/v0.18.4-cat
+
+Branch `rebase/v0.18.4-cat` = upstream `FluidInference/FluidAudio` tag `v0.18.4` (commit `e0c6103bc8`, 19 Nov 2026,
+20 commits after v0.18.3) plus the Cat's fork commits. It replaces the Cat's pin `d94f4ee7`
+(`rebase/v0.18.3-cat`, kept on the remote, never force-pushed). Written 2026-11-28 by w-fluidaudio-v0184 (Claude Opus,
+M5), on musa's go of 14:15.
+
+## How it was built
+
+`git cherry-pick v0.18.3..rebase/v0.18.3-cat` onto `v0.18.4`: all 16 commits (14 code and test commits and 2
+UPSTREAM-DELTA docs commits; the old pin `d94f4ee7` was the 15th) applied with no conflict. One new commit follows.
+
+| on rebase/v0.18.3-cat | on this branch | |
+|---|---|---|
+| bda0592b fix(memory): one-byte offsets for Int8 arrays | 17195037 | kept |
+| f1b3b9f5 fix(cohere): scope FFT input pointer to array lifetime | 55a441c1 | kept |
+| 2ab5a423 test(packaging): bundle and parse the medical ARPA fixture | f69f492e | kept |
+| 4d803fa3 build: select modern LP64 Accelerate declarations | 579ef148 | kept |
+| bdf558af fix(tts): handle Int8 enum cases explicitly | 13490fad | kept |
+| 658ee5c9 feat: expose currentDetectedLanguage() | 9362d356 | kept |
+| 68ea9315 test: currentDetectedLanguage follows latest | 4b13432b | kept |
+| 67d08cfb feat(asr): early model-native language via lang-tag logit peek | 6afcf8d7 | kept |
+| 4916c255 feat(asr): expected-languages allowlist | 57bd8ac7 | kept |
+| 109afb2e fix(asr): early soft language on the smart-speculative path | 46aee10a | kept |
+| 07b038bf feat(download): completedBytes/totalBytes on DownloadProgress | f2f667a2 | kept (upstream still has none) |
+| 336fcb5b fix(asr): open auto-detect no longer tags Spanish as Slovenian | 0eeaad0b | kept |
+| 6bda79f0 fix: preserve live language and concurrent byte progress | ec6d3cb6 | kept |
+| a37a449c style(tests): format bundled ARPA regression | b4e52133 | kept |
+| d94f4ee7, 03156fb8 docs: UPSTREAM-DELTA | 2b847f99, 242d4856 | kept, superseded by this file |
+| new | 40781fff fix(download): scaled two-step progress keeps completedBytes/totalBytes | **new** |
+
+**40781fff** closes the "CtcModels byte gap" noted below. v0.18.4's Nemotron `downloadVariant` now runs two
+downloads in a row (the variant, then `encoder_v2.mlmodelc`) through `CtcModels.scaledProgressHandler`, which rebuilt
+each `DownloadProgress` from fraction and phase only. The Cat's model fetcher reads bytes, not the fraction, so a fresh
+download would have shown 0 MB for its whole ~565 MB encoder step. The bytes now pass through as the current step's
+own (per step, not summed: the second step's total is not known when the first starts). Test:
+`CtcModelsDownloadProgressTests.testScaledHandlerKeepsTheStepsByteCounts`.
+
+## What v0.18.3..v0.18.4 changes for the Cat
+
+- **Kokoro fp32 Vocoder, opt-in** (810a0bd7 + e63b5230, #1135/#1138): `KokoroAneManager(vocoderPrecision: .float32)`
+  loads `KokoroVocoder_v2.mlmodelc` (47 MB, fp32 compute) in place of the fp16 `KokoroVocoder.mlmodelc`. Upstream:
+  the fp16 Vocoder on the Core ML CPU path of SME chips (A19 Pro, A20, M5) renders the first ~1 s of long utterances
+  whispery; fp32 fixes it at ~2.8x the Vocoder time on an iPhone 17 Pro Max. The default stays fp16 and
+  `requiredModels` still lists the fp16 bundle, so existing Kokoro caches keep working; asking for fp32 makes
+  `ensureModels` fetch the 47 MB bundle. Legacy runtime only (`.v3` rejects fp32). The Cat's LocalAIKokoroTTS turns
+  it on for SME chips when the bundle is on disk (it never downloads), with an A/B on the M5.
+- **Nemotron multilingual `encoder_v2.mlmodelc`** (a36629c2, #1145): for the 560, 1120 and 2240 ms tiers,
+  `downloadVariant` skips the tier folder's `encoder.mlmodelc` and fetches `encoder_v2.mlmodelc` (same weights and
+  outputs, ~565 MB) so M2/M3 Neural Engines compile it; `preloadShared(from:)` loads whichever is there. A tier cached
+  by an earlier release fetches it once (~565 MB) **whenever `downloadVariant` is called again**. For the Cat:
+  `FluidAudioStreamingEngine.isModelDownloaded` required `encoder.mlmodelc`, which a fresh v0.18.4 download no longer
+  has, so the Cat now accepts either encoder. The Cat calls `downloadVariant` only from its model download flow
+  (Settings and Translate's model rows, through the app's model fetcher), and only for a tier that is not on disk, so
+  an existing cache never re-downloads silently; M2/M3 Macs with an old cache keep the CPU-fallback encoder until the
+  tier is deleted and downloaded again.
+- **English Nemotron `encoder_int8_v2`** (b0ca295a, #1171): the Cat does not use `StreamingNemotronAsrManager`.
+- **Opt-in split 2240 ms encoder** (653386fa): not adopted.
+- **Downloads reject compiled bundles missing their program or weights** (fc74bdff, #1150): a damaged cached model is
+  fetched again instead of crashing at load.
+- **Offline diarizer drains Core ML outputs per embedSpans batch** (392ff8f6, #1148): the iOS memory growth fix.
+- `transcribe(url)` and `transcribe(samples)` get the same samples (9c9f630b); pending tokens flush on an interior
+  window that ends in a pause (e000dfde); EOU `rearm(keepTranscript:)` (a31f1515); Cohere ja/zh long-form cut at
+  pauses (ba90110a); tdtJa seam copies dropped (eff40bde); vocabulary rescue floors on by default (66a239a3,
+  5fff83ae); Pocket TTS keeps decimals in one chunk (22f0ffb1); Paradee 8M v1.3 (052df51a); NemoTextProcessing
+  v0.3.4 (4ce08d26).
+- **Release-build chunk trimming** (16780f04, #1160): a Swift 6.4 `-O` miscompile of unapplied
+  `CharacterSet.<set>.contains` references, introduced by #1153 inside this same release range, so v0.18.3 never
+  had it. Fixed before the tag.
+
+No public API the Cat calls was removed or renamed. The only manifest change is the `NemoTextProcessing` binary
+target (v0.3.1 → v0.3.4, new checksum); no new package dependencies, so the Cat's Package.resolved files change only
+the FluidAudio revision.
+
+## Tests (M5 Max, Xcode 27 toolchain, through the Cat's scripts/support/lac-build)
+
+- `swift build`: complete in 44 s, 0 errors (38 dependency warnings, the same count as the v0.18.3 rebase).
+- `swift test --parallel --num-workers 4`, run on 40781fff: XCTest 3357 run, 3356 passed, **1 failed**; Swift
+  Testing 66 tests in 5 suites passed.
+- The one failure is upstream's, not ours: `KokoroAneEnglishPhonemesTests.testEnglishPhonemesOnTheMandarinVariant`
+  expects `θˈɜɹɾi` for "7:30" and gets `θˈɜɹTi` (Misaki's raw flap token `T`, not mapped to `ɾ`). It fails the same
+  way on a clean checkout of tag `v0.18.4` on this Mac (`swift test --filter KokoroAneEnglishPhonemesTests`, 2 run,
+  1 failed). It runs only where the Mandarin bundle `ANE-zh` and the English G2P are cached, so upstream CI probably
+  skips it. It is the Mandarin variant's English frontend, which the Cat does not call (the Cat speaks
+  `KokoroAneVariant.english`).
+- The suite downloaded `campplus` (28 MB) and `sortformer/v3/fp16/SortformerNvidiaHigh_v2.1.mlmodelc` (243 MB) into
+  the shared Application Support cache. Neither is used by the Cat, and both were removed after the run.
+
+---
+
+# Previous: rebase/v0.18.3-cat
 
 Branch `rebase/v0.18.3-cat` = upstream `FluidInference/FluidAudio` tag `v0.18.3` (commit `c8b41f98ea`, 246 commits and
 13 releases after v0.15.5) plus the Cat's fork commits. It replaces the Cat's pin
