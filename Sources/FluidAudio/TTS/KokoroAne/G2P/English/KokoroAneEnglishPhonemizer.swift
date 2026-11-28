@@ -23,7 +23,9 @@ import Foundation
 ///      (`land-use's` → `land` + lexicon `use's`) (issue #775)
 ///   9. `-'s` stem + clitic for other known stems (`today's` → `today` + /z/),
 ///      including letter-name initialisms (`FBI's`)
-///   10. BART G2P CoreML fallback for OOV words (injected by the caller)
+///   10. `-s` / `-ed` / `-ing` of a known stem by rule (`recipes` → `recipe`
+///       + /z/), Misaki's `stem_s` / `stem_ed` / `stem_ing`
+///   11. BART G2P CoreML fallback for OOV words (injected by the caller)
 ///
 /// Punctuation supported by the chain's `vocab.json` (`, . ! ? ; …` etc.)
 /// is preserved and attached to the preceding word — Kokoro treats those
@@ -210,6 +212,13 @@ struct KokoroAneEnglishPhonemizer: Sendable {
             return possessive
         }
 
+        // A plural, past or -ing form of a known stem (`recipes` → `recipe` + /z/)
+        // that the lexicon has no entry for. BART G2P sounds these out badly
+        // (`recipes` → "reci-pees"); Misaki derives them by rule from the stem.
+        if let inflected = resolveInflection(word, lowered: lowered) {
+            return inflected
+        }
+
         guard allowFallback, !normalized.isEmpty else { return nil }
         do {
             if let phonemes = try await fallback(normalized), !phonemes.isEmpty {
@@ -342,6 +351,134 @@ struct KokoroAneEnglishPhonemizer: Sendable {
         if voicelessNonSibilants.contains(last) { return "s" }
         if sibilants.contains(last) { return british ? "ɪz" : "ᵻz" }
         return "z"
+    }
+
+    // MARK: - Inflections of a known stem (`-s`, `-ed`, `-ing`)
+
+    /// A port of Misaki's `Lexicon.stem_s`, `stem_ed` and `stem_ing`, tried in
+    /// that order, as `get_word` does after a lexicon miss. Each fires only
+    /// when its stem is a lexicon (or custom-lexicon) entry, so a word that is
+    /// truly out of vocabulary still reaches BART G2P. Two narrowings from
+    /// Misaki: a stem must be an entry here (Misaki's `is_known` also accepts
+    /// single letters and capitalised acronyms), and `stem_ing`'s stress 0.5
+    /// re-stress of an unstressed stem is not applied (this frontend applies
+    /// no stress to lexicon hits).
+    private func resolveInflection(_ word: String, lowered: String) -> String? {
+        if let plural = stemS(word, lowered: lowered) {
+            return plural + Self.clitic(after: plural, british: british)
+        }
+        if let past = stemED(word, lowered: lowered) {
+            return Self.pastTense(after: past, british: british)
+        }
+        if let progressive = stemING(word, lowered: lowered) {
+            return Self.progressive(after: progressive, british: british)
+        }
+        return nil
+    }
+
+    /// The known stem's phonemes, from the custom lexicon or the bundled one only.
+    private func knownStem(_ stem: String) -> String? {
+        guard !stem.isEmpty else { return nil }
+        if let custom = customLexicon[stem] ?? customLexicon[Self.normalizeKey(stem)], !custom.isEmpty {
+            return custom
+        }
+        return lookupMisakiWord(stem)
+    }
+
+    /// `word` without its last `count` characters, in its own case.
+    private static func dropping(_ count: Int, from word: String) -> String {
+        String(word.dropLast(count))
+    }
+
+    /// Misaki `stem_s`: `cats` → `cat`, `buses` → `bus`, `cities` → `city`.
+    private func stemS(_ word: String, lowered: String) -> String? {
+        guard lowered.count >= 3, lowered.hasSuffix("s") else { return nil }
+        if !lowered.hasSuffix("ss"), let stem = knownStem(Self.dropping(1, from: word)) {
+            return stem
+        }
+        let dropsES = lowered.count > 4 && lowered.hasSuffix("es") && !lowered.hasSuffix("ies")
+        if lowered.hasSuffix("'s") || dropsES, let stem = knownStem(Self.dropping(2, from: word)) {
+            return stem
+        }
+        if lowered.count > 4, lowered.hasSuffix("ies"), let stem = knownStem(Self.dropping(3, from: word) + "y") {
+            return stem
+        }
+        return nil
+    }
+
+    /// Misaki `stem_ed`: `played` → `play`, `walked` → `walk`; not `-dd` or `-eed`.
+    private func stemED(_ word: String, lowered: String) -> String? {
+        guard lowered.count >= 4, lowered.hasSuffix("d") else { return nil }
+        if !lowered.hasSuffix("dd"), let stem = knownStem(Self.dropping(1, from: word)) {
+            return stem
+        }
+        let dropsED = lowered.count > 4 && lowered.hasSuffix("ed") && !lowered.hasSuffix("eed")
+        if dropsED, let stem = knownStem(Self.dropping(2, from: word)) {
+            return stem
+        }
+        return nil
+    }
+
+    /// Misaki `stem_ing`: `singing` → `sing`, `making` → `make`, `running` → `run`.
+    private func stemING(_ word: String, lowered: String) -> String? {
+        guard lowered.count >= 5, lowered.hasSuffix("ing") else { return nil }
+        if lowered.count > 5, let stem = knownStem(Self.dropping(3, from: word)) {
+            return stem
+        }
+        if let stem = knownStem(Self.dropping(3, from: word) + "e") {
+            return stem
+        }
+        if lowered.count > 5, Self.endsInDoubledConsonantING(lowered),
+            let stem = knownStem(Self.dropping(4, from: word))
+        {
+            return stem
+        }
+        return nil
+    }
+
+    /// Misaki's `([bcdgklmnprstvxz])\1ing$|cking$`.
+    private static func endsInDoubledConsonantING(_ lowered: String) -> Bool {
+        if lowered.hasSuffix("cking") { return true }
+        let letters = Array(lowered.dropLast(3))
+        guard letters.count >= 2, let last = letters.last else { return false }
+        return doublingConsonants.contains(last) && letters[letters.count - 2] == last
+    }
+
+    private static let doublingConsonants: Set<Character> = [
+        "b", "c", "d", "g", "k", "l", "m", "n", "p", "r", "s", "t", "v", "x", "z",
+    ]
+
+    /// Misaki's `US_TAUS`: a /t/ after one of these flaps in US English
+    /// (`wanted` keeps /t/ after /n/; `rated` → `ɹˈAɾᵻd`).
+    private static let usTaus: Set<Character> = [
+        "A", "I", "O", "W", "Y", "i", "u", "æ", "ɑ", "ə", "ɛ", "ɪ", "ɹ", "ʊ", "ʌ",
+    ]
+
+    /// Voiceless sounds the past `-ed` devoices after (`walked` → `wˈɔkt`).
+    private static let pastVoiceless: Set<Character> = ["p", "k", "f", "θ", "ʃ", "s", "ʧ"]
+
+    /// The stem plus past `-ed`, a direct port of Misaki's `Lexicon._ed`.
+    static func pastTense(after stem: String, british: Bool = false) -> String? {
+        guard let last = stem.last else { return nil }
+        if pastVoiceless.contains(last) { return stem + "t" }
+        if last == "d" { return stem + (british ? "ɪ" : "ᵻ") + "d" }
+        if last != "t" { return stem + "d" }
+        if british || stem.count < 2 { return stem + "ɪd" }
+        let beforeT = stem[stem.index(stem.endIndex, offsetBy: -2)]
+        if usTaus.contains(beforeT) { return String(stem.dropLast()) + "ɾᵻd" }
+        return stem + "ᵻd"
+    }
+
+    /// The stem plus `-ing`, a direct port of Misaki's `Lexicon._ing`. British
+    /// stems ending in `ə` or `ː` have no rule there (nil, so the word goes on).
+    static func progressive(after stem: String, british: Bool = false) -> String? {
+        guard let last = stem.last else { return nil }
+        if british {
+            if last == "ə" || last == "ː" { return nil }
+        } else if stem.count > 1, last == "t", usTaus.contains(stem[stem.index(stem.endIndex, offsetBy: -2)]) {
+            return String(stem.dropLast()) + "ɾɪŋ"
+        }
+        return stem + "ɪŋ"
     }
 
     // MARK: - Letter-name initialisms (issue #710)

@@ -641,6 +641,70 @@ final class KokoroAneEnglishPhonemizerTests: XCTestCase {
         XCTAssertEqual(result, "bˈɒsɪz")
     }
 
+    // MARK: - Inflections of a known stem (Misaki stem_s / stem_ed / stem_ing)
+
+    /// Stems only, taken from the real `us_lexicon_cache.json`, which has
+    /// `recipe` but no `recipes` (the word heard as "reci-pees"). The real
+    /// lexicon's own `cats`, `buses`, `walked`, `played` and `singing` entries
+    /// equal what the rules derive below.
+    private let stemLexicon: [String: [String]] = [
+        "recipe": ["ɹ", "ˈ", "ɛ", "s", "ə", "p", "ˌ", "i"],
+        "cat": ["k", "ˈ", "æ", "t"],
+        "bus": ["b", "ˈ", "ʌ", "s"],
+        "judge": ["ʤ", "ˈ", "ʌ", "ʤ"],
+        "city": ["s", "ˈ", "ɪ", "ɾ", "i"],
+        "walk": ["w", "ˈ", "ɔ", "k"],
+        "want": ["w", "ˈ", "ɑ", "n", "t"],
+        "play": ["p", "l", "ˈ", "A"],
+        "rate": ["ɹ", "ˈ", "A", "t"],
+        "need": ["n", "ˈ", "i", "d"],
+        "sing": ["s", "ˈ", "ɪ", "ŋ"],
+        "make": ["m", "ˌ", "A", "k"],
+        "run": ["ɹ", "ˈ", "ʌ", "n"],
+        "sit": ["s", "ˈ", "ɪ", "t"],
+    ]
+
+    private func phonemizeStems(_ text: String) async throws -> (String, [String]) {
+        let recorder = FallbackRecorder()
+        let phonemizer = KokoroAneEnglishPhonemizer(wordToPhonemes: stemLexicon, allowedPunctuation: punctuation)
+        let result = try await phonemizer.phonemize(text) { await recorder.g2p($0) }
+        return (result, await recorder.words)
+    }
+
+    func testPluralsOfKnownStemsTakeTheirClitic() async throws {
+        let (result, g2p) = try await phonemizeStems("recipes cats buses judges cities")
+        XCTAssertEqual(result, "ɹˈɛsəpˌiz kˈæts bˈʌsᵻz ʤˈʌʤᵻz sˈɪɾiz")
+        XCTAssertTrue(g2p.isEmpty, "known stems must not reach G2P: \(g2p)")
+    }
+
+    func testPastOfKnownStemsTakesTDOrSyllabicED() async throws {
+        // `wanted`: /t/ after /n/ keeps its /t/; `rated`: /t/ after a vowel flaps (US).
+        let (result, g2p) = try await phonemizeStems("walked wanted played rated needed")
+        XCTAssertEqual(result, "wˈɔkt wˈɑntᵻd plˈAd ɹˈAɾᵻd nˈidᵻd")
+        XCTAssertTrue(g2p.isEmpty, "known stems must not reach G2P: \(g2p)")
+    }
+
+    func testProgressiveOfKnownStemsTakesING() async throws {
+        // `making` restores the dropped `e`; `running` the doubled consonant; `sitting` flaps.
+        let (result, g2p) = try await phonemizeStems("singing making running sitting")
+        XCTAssertEqual(result, "sˈɪŋɪŋ mˌAkɪŋ ɹˈʌnɪŋ sˈɪɾɪŋ")
+        XCTAssertTrue(g2p.isEmpty, "known stems must not reach G2P: \(g2p)")
+    }
+
+    func testOutOfVocabularyInflectionsStillReachG2P() async throws {
+        // No stem in the lexicon, and the rules' own exclusions (`-ss`, `-eed`).
+        let (result, g2p) = try await phonemizeStems("zorbles flimped glarking boss freed")
+        XCTAssertEqual(result, "<g2p:zorbles> <g2p:flimped> <g2p:glarking> <g2p:boss> <g2p:freed>")
+        XCTAssertEqual(g2p, ["zorbles", "flimped", "glarking", "boss", "freed"])
+    }
+
+    func testBritishInflectionsUseI() async throws {
+        XCTAssertEqual(KokoroAneEnglishPhonemizer.pastTense(after: "nˈid", british: true), "nˈidɪd")
+        XCTAssertEqual(KokoroAneEnglishPhonemizer.pastTense(after: "ɹˈAt", british: true), "ɹˈAtɪd")
+        XCTAssertEqual(KokoroAneEnglishPhonemizer.progressive(after: "sˈɪt", british: true), "sˈɪtɪŋ")
+        XCTAssertNil(KokoroAneEnglishPhonemizer.progressive(after: "stˈɑː", british: true))
+    }
+
     // MARK: - Without lexicon (pre-#691 behavior preserved)
 
     func testEmptyLexiconFallsBackToG2PForEveryWord() async throws {
