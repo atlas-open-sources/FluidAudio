@@ -31,6 +31,23 @@ final class CtcModelsDownloadProgressTests: XCTestCase {
         XCTAssertNil(CtcModels.scaledProgressHandler(nil, step: 0, of: 2))
     }
 
+    /// The scaled sequence keeps each load's byte counts, so a "412 / 665 MB" readout survives a
+    /// two-step download (the Nemotron variant, then its `encoder_v2.mlmodelc`).
+    func testScaledHandlerKeepsTheStepsByteCounts() {
+        let recorder = ProgressStreamRecorder()
+        let handler = CtcModels.scaledProgressHandler({ recorder.append($0) }, step: 1, of: 2)
+        handler?(
+            DownloadProgress(
+                fractionCompleted: 0.5, phase: .downloading(completedFiles: 1, totalFiles: 2),
+                completedBytes: 300, totalBytes: 600))
+        handler?(DownloadProgress(fractionCompleted: 1.0, phase: .compiling(modelName: "")))
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.map(\.fractionCompleted), [0.75, 1.0])
+        XCTAssertEqual(events.map(\.completedBytes), [300, nil])
+        XCTAssertEqual(events.map(\.totalBytes), [600, nil])
+    }
+
     /// Needs the CTC 110M models; runs when they are cached or `FLUIDAUDIO_RUN_ASR_E2E=1` allows a download.
     func testLoadAndDownloadAndLoadReportOneSequence() async throws {
         let allowDownload = ProcessInfo.processInfo.environment["FLUIDAUDIO_RUN_ASR_E2E"] == "1"

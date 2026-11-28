@@ -278,7 +278,8 @@ extension CtcModels {
 
     /// Wraps `handler` so that load `step` of `count` sequential `ModelHub.loadModels` calls reports into
     /// `[step / count, (step + 1) / count]`, which makes the calls one sequence from 0 to 1. Only the last load
-    /// reports ModelHub's closing `.compiling(modelName: "")`.
+    /// reports ModelHub's closing `.compiling(modelName: "")`. Byte counts pass through as the current load's
+    /// own, so a UI keeps its "X / Y MB" readout through each step.
     static func scaledProgressHandler(_ handler: ProgressHandler?, step: Int, of count: Int) -> ProgressHandler? {
         guard let handler else { return nil }
         let lower = Double(step) / Double(count)
@@ -287,7 +288,9 @@ extension CtcModels {
         return { progress in
             if !isLast, case .compiling(let modelName) = progress.phase, modelName.isEmpty { return }
             handler(
-                DownloadProgress(fractionCompleted: lower + width * progress.fractionCompleted, phase: progress.phase))
+                DownloadProgress(
+                    fractionCompleted: lower + width * progress.fractionCompleted, phase: progress.phase,
+                    completedBytes: progress.completedBytes, totalBytes: progress.totalBytes))
         }
     }
 
